@@ -24,7 +24,10 @@ jobs:
         env: { GH_TOKEN: '${{ secrets.SOURCE_TOKEN }}', OWN_TOKEN: '${{ github.token }}' }
         run: |
           if [ -z "$GH_TOKEN" ]; then echo "::error::Add the SOURCE_TOKEN secret first"; exit 1; fi
-          V=$(gh api "repos/$SOURCE_REPO/contents/package.json" --jq '.content' | base64 -d | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).version")
+          if ! P=$(gh api "repos/$SOURCE_REPO/contents/package.json" --jq '.content'); then
+            echo "::error::SOURCE_TOKEN cannot read $SOURCE_REPO. Give the token access to that repository with Contents: Read-only."; exit 1
+          fi
+          V=$(echo "$P" | base64 -d | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).version")
           echo "version=$V" >> $GITHUB_OUTPUT
           A=$(GH_TOKEN="$OWN_TOKEN" gh release view "v$V" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null || true)
           if echo "$A" | grep -q 'latest.yml'; then
