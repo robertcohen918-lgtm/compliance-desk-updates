@@ -1,0 +1,58 @@
+# Builds the Compliance Desk Windows installer and publishes it here, where installed apps
+# look for updates. This repository is public, so GitHub Actions minutes are free. The source
+# code stays in the private repository and is read with the SOURCE_TOKEN secret
+# (a read-only token for robertcohen918-lgtm/compliance-desktop).
+# Runs every 30 minutes and builds only when the version in package.json is new.
+name: Build installers
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: { group: build, cancel-in-progress: false }
+env:
+  SOURCE_REPO: robertcohen918-lgtm/compliance-desktop
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      build: ${{ steps.v.outputs.build }}
+    steps:
+      - id: v
+        env: { GH_TOKEN: '${{ secrets.SOURCE_TOKEN }}', OWN_TOKEN: '${{ github.token }}' }
+        run: |
+          if [ -z "$GH_TOKEN" ]; then echo "::error::Add the SOURCE_TOKEN secret first"; exit 1; fi
+          V=$(gh api "repos/$SOURCE_REPO/contents/package.json" --jq '.content' | base64 -d | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).version")
+          echo "version=$V" >> $GITHUB_OUTPUT
+          A=$(GH_TOKEN="$OWN_TOKEN" gh release view "v$V" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null || true)
+          if echo "$A" | grep -q 'latest.yml'; then
+            echo "build=false" >> $GITHUB_OUTPUT; echo "v$V is already built"
+          else
+            echo "build=true" >> $GITHUB_OUTPUT; echo "v$V will be built"
+          fi
+  windows:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: windows-latest
+    env: { GH_TOKEN: '${{ github.token }}' }
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: '${{ env.SOURCE_REPO }}', token: '${{ secrets.SOURCE_TOKEN }}' }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      - run: npx electron-builder --win --publish never
+      - name: Publish
+        shell: bash
+        run: |
+          V="${{ needs.check.outputs.version }}"
+          R="$GITHUB_REPOSITORY"
+          # Uploaded as a draft and published only once every file is there, so apps never see half a release.
+          gh release view "v$V" -R "$R" >/dev/null 2>&1 || gh release create "v$V" -R "$R" --draft --title "$V" --notes "Download ComplianceDesk-Setup and open it. Installed apps update themselves."
+          EXE="dist/ComplianceDesk-Setup-$V.exe"
+          cp "$EXE" dist/ComplianceDesk-Setup.exe
+          gh release upload "v$V" -R "$R" "$EXE" "$EXE.blockmap" dist/latest.yml dist/ComplianceDesk-Setup.exe --clobber
+          gh release edit "v$V" -R "$R" --draft=false --latest
